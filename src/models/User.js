@@ -41,6 +41,7 @@ const User = sequelize.define(
     phone_number: {
       type: DataTypes.STRING(30),
       allowNull: true,
+      unique: true
     },
     refresh_token_hash: {
       type: DataTypes.TEXT,
@@ -53,5 +54,14 @@ const User = sequelize.define(
     underscored: true,
   }
 );
+
+User.beforeValidate((user) => {
+    if (user.email) user.email = user.email.trim().toLowerCase();
+    if (user.phone_number === "" || user.phone_number == null) {
+      user.phone_number = null;
+    } else {
+      user.phone_number = normalizePhone(user.phone_number);
+    }
+  });
 
 module.exports = User;
