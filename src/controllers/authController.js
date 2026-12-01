@@ -1,5 +1,6 @@
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
+const { Op } = require('sequelize'); // [TAMBAHAN] Import Op untuk query OR
 const { sequelize, User, BrewMethod } = require('../models');
 
 const DEFAULT_BREW_METHODS = [
@@ -54,11 +55,35 @@ const register = async (req, res) => {
       });
     }
 
-    const existingUser = await User.findOne({ where: { email: email.trim().toLowerCase() } });
+    // [TAMBAHAN] Normalisasi input
+    const normalizedEmail = email.trim().toLowerCase();
+    // Ubah string kosong "" menjadi null agar tidak memicu unique constraint di PostgreSQL
+    const normalizedPhone = (phone_number && phone_number.trim() !== '') ? phone_number.trim() : null;
+
+    // [UBAHAN] Cek email ATAU nomor telepon yang sudah terdaftar
+    const existingUser = await User.findOne({
+      where: {
+        [Op.or]: [
+          { email: normalizedEmail },
+          ...(normalizedPhone ? [{ phone_number: normalizedPhone }] : [])
+        ]
+      }
+    });
+
     if (existingUser) {
       await transaction.rollback();
+      
+      const errors = {};
+      if (existingUser.email === normalizedEmail) {
+        errors.email = 'Email sudah terdaftar';
+      }
+      if (normalizedPhone && existingUser.phone_number === normalizedPhone) {
+        errors.phone_number = 'Nomor telepon sudah digunakan';
+      }
+
       return res.status(409).json({
-        message: 'Email sudah terdaftar',
+        message: 'Data sudah digunakan',
+        errors: errors // Frontend bisa membaca ini untuk menampilkan error di TextField
       });
     }
 
@@ -67,12 +92,12 @@ const register = async (req, res) => {
     const newUser = await User.create(
       {
         name: name.trim(),
-        email: email.trim().toLowerCase(),
+        email: normalizedEmail, // [UBAHAN] Gunakan yang sudah dinormalisasi
         password_hash: passwordHash,
         role: 'ROLE_USER',
         bio: bio ?? null,
         favorite_roast: favorite_roast ?? null,
-        phone_number: phone_number ?? null,
+        phone_number: normalizedPhone, // [UBAHAN] Gunakan yang sudah dinormalisasi
       },
       { transaction }
     );
@@ -100,6 +125,18 @@ const register = async (req, res) => {
     });
   } catch (error) {
     await transaction.rollback();
+
+    // [TAMBAHAN] Tangkap error Unique dari Database (Benteng Terakhir)
+    if (error.name === 'SequelizeUniqueConstraintError') {
+      const field = error.errors[0].path;
+      return res.status(409).json({
+        message: 'Data sudah digunakan',
+        errors: {
+          [field]: field === 'email' ? 'Email sudah terdaftar' : 'Nomor telepon sudah digunakan'
+        }
+      });
+    }
+
     return res.status(500).json({
       message: 'Terjadi kesalahan saat registrasi',
       error: error.message,
